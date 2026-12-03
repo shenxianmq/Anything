@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+.e2e-tmp/
+.e2e-tmp.*
+.DS_Store

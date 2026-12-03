@@ -1,0 +1,12 @@
+.build/
+.swiftpm/
+E2E/.build/
+E2E/.swiftpm/
+E2E/.e2e-tmp/
+.codex/
+.codegraph/
+dist/
+Anything.app/
+Packaging/Anything.icns
+.signing-identity
+.DS_Store
