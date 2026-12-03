@@ -716,4 +716,94 @@ struct SettingsViewModelTests {
         #expect(reloadedAfterReset.lightPanelTransparency == SearchConfig.defaultLightPanelTransparency)
         #expect(reloadedAfterReset.darkPanelTransparency == SearchConfig.defaultDarkPanelTransparency)
     }
+
+    private final class MockLaunchAtLoginManager: LaunchAtLoginManaging, @unchecked Sendable {
+        var isRunningFromAppBundle: Bool = true
+        var status: LaunchAtLoginStatus = .notRegistered
+        var errorToThrow: Error?
+        private(set) var setEnabledCalls: [Bool] = []
+        private(set) var openSettingsCallCount: Int = 0
+
+        func setEnabled(_ enabled: Bool) throws {
+            setEnabledCalls.append(enabled)
+            if let errorToThrow {
+                throw errorToThrow
+            }
+            status = enabled ? .enabled : .notRegistered
+        }
+
+        func openSystemSettings() {
+            openSettingsCallCount += 1
+        }
+    }
+
+    @MainActor
+    @Test("syncLaunchAtLoginStatus aligns stale config with system BTM status and handles requiresApproval")
+    func syncLaunchAtLoginStatusAlignsWithSystemStatus() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SettingsVMLaunchSync-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let settingsURL = tempDir.appendingPathComponent("settings.json")
+        let store = JSONSettingsStore(fileURL: settingsURL)
+        try store.save(SearchConfig(launchAtLogin: true))
+
+        let engine = FileIndexEngine(snapshotURL: tempDir.appendingPathComponent("snapshot.json"), frecencyStore: nil)
+        let manager = MockLaunchAtLoginManager()
+        manager.status = .notFound
+
+        let viewModel = SettingsViewModel(
+            settingsStore: store,
+            indexEngine: engine,
+            launchAtLoginManager: manager
+        )
+        #expect(viewModel.config.launchAtLogin == true)
+
+        viewModel.syncLaunchAtLoginStatus()
+        #expect(viewModel.config.launchAtLogin == false)
+        #expect(viewModel.launchAtLoginRequiresApproval == false)
+        #expect(try store.load().launchAtLogin == false)
+
+        manager.status = .requiresApproval
+        viewModel.syncLaunchAtLoginStatus()
+        #expect(viewModel.config.launchAtLogin == true)
+        #expect(viewModel.launchAtLoginRequiresApproval == true)
+        #expect(viewModel.showOpenLoginItemsAction == true)
+        #expect(try store.load().launchAtLogin == true)
+
+        viewModel.openLoginItemsSettings()
+        #expect(manager.openSettingsCallCount == 1)
+    }
+
+    @MainActor
+    @Test("setLaunchAtLogin exposes System Settings shortcut on permission denial and handles unbundled Live manager")
+    func launchAtLoginPermissionDeniedAndLiveGuard() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SettingsVMLaunchDenied-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = JSONSettingsStore(fileURL: tempDir.appendingPathComponent("settings.json"))
+        let engine = FileIndexEngine(snapshotURL: tempDir.appendingPathComponent("snapshot.json"), frecencyStore: nil)
+        let manager = MockLaunchAtLoginManager()
+        manager.errorToThrow = LaunchAtLoginError.approvalOrPermissionDenied(isEnabling: true)
+
+        let viewModel = SettingsViewModel(
+            settingsStore: store,
+            indexEngine: engine,
+            launchAtLoginManager: manager
+        )
+        viewModel.setLaunchAtLogin(true)
+        #expect(viewModel.config.launchAtLogin == false)
+        #expect(viewModel.showOpenLoginItemsAction == true)
+        #expect(viewModel.lastErrorMessage?.contains("系统设置") == true)
+
+        // When running inside xctest, LiveLaunchAtLoginManager detects non-.app bundle cleanly
+        let liveManager = LiveLaunchAtLoginManager()
+        #expect(liveManager.isRunningFromAppBundle == false)
+        #expect(throws: LaunchAtLoginError.notRunningFromAppBundle) {
+            try liveManager.setEnabled(true)
+        }
+    }
 }

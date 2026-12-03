@@ -82,6 +82,15 @@ public struct SettingsView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(AnythingTheme.dangerColor)
                     Spacer()
+                    if viewModel.showOpenLoginItemsAction {
+                        Button("打开登录项设置") {
+                            viewModel.openLoginItemsSettings()
+                        }
+                        .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(AnythingTheme.accentColor)
+                    }
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 8)
@@ -106,6 +115,9 @@ public struct SettingsView: View {
         }
         .frame(width: 580, height: 540)
         .background(AnythingTheme.canvasColor)
+        .onAppear {
+            viewModel.syncLaunchAtLoginStatus()
+        }
     }
 
     private var tabNavigationBar: some View {
@@ -165,13 +177,25 @@ public struct SettingsView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(AnythingTheme.primaryTextColor)
 
-                    Toggle(
-                        "登录时自动启动",
-                        isOn: Binding(
-                            get: { viewModel.config.launchAtLogin },
-                            set: { viewModel.setLaunchAtLogin($0) }
+                    HStack {
+                        Toggle(
+                            "登录时自动启动",
+                            isOn: Binding(
+                                get: { viewModel.config.launchAtLogin },
+                                set: { viewModel.setLaunchAtLogin($0) }
+                            )
                         )
-                    )
+                        if viewModel.launchAtLoginRequiresApproval {
+                            Spacer()
+                            Button("需在系统设置中允许") {
+                                viewModel.openLoginItemsSettings()
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(AnythingTheme.accentColor)
+                        }
+                    }
 
                     Divider()
 

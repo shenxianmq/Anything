@@ -1,11 +1,23 @@
 import AnythingCore
 import Foundation
 import Observation
-import ServiceManagement
 
 @MainActor
 @Observable
 public final class SettingsViewModel {
+    private struct ClosureLaunchAtLoginManager: LaunchAtLoginManaging, @unchecked Sendable {
+        let handler: (Bool) throws -> Void
+
+        var isRunningFromAppBundle: Bool { true }
+        var status: LaunchAtLoginStatus { .notRegistered }
+
+        func setEnabled(_ enabled: Bool) throws {
+            try handler(enabled)
+        }
+
+        func openSystemSettings() {}
+    }
+
     public let configStore: AppConfigStore
     public let indexEngine: any FileIndexManaging
 
@@ -19,45 +31,52 @@ public final class SettingsViewModel {
 
     public private(set) var indexedEntryCount: Int = 0
     public private(set) var isRebuilding: Bool = false
+    public private(set) var launchAtLoginRequiresApproval: Bool = false
+    public private(set) var showOpenLoginItemsAction: Bool = false
     public var lastErrorMessage: String?
 
     public var onConfigChanged: ((SearchConfig) -> Void)?
     public var onApplyHotKey: ((HotKeySpec) throws -> Void)?
     public var onIndexChanged: (() -> Void)?
 
-    private let launchAtLoginHandler: (Bool) throws -> Void
-
-    public static let defaultLaunchAtLoginHandler: @MainActor (Bool) throws -> Void = { enabled in
-        if enabled {
-            try SMAppService.mainApp.register()
-        } else {
-            try SMAppService.mainApp.unregister()
-        }
-    }
+    private let launchAtLoginManager: any LaunchAtLoginManaging
+    private let supportsSystemLaunchAtLoginSync: Bool
 
     public init(
         configStore: AppConfigStore,
         indexEngine: any FileIndexManaging,
         onConfigChanged: ((SearchConfig) -> Void)? = nil,
-        launchAtLoginHandler: ((Bool) throws -> Void)? = nil
+        launchAtLoginHandler: ((Bool) throws -> Void)? = nil,
+        launchAtLoginManager: (any LaunchAtLoginManaging)? = nil
     ) {
         self.configStore = configStore
         self.indexEngine = indexEngine
         self.onConfigChanged = onConfigChanged
-        self.launchAtLoginHandler = launchAtLoginHandler ?? Self.defaultLaunchAtLoginHandler
+        if let launchAtLoginManager {
+            self.launchAtLoginManager = launchAtLoginManager
+            self.supportsSystemLaunchAtLoginSync = true
+        } else if let launchAtLoginHandler {
+            self.launchAtLoginManager = ClosureLaunchAtLoginManager(handler: launchAtLoginHandler)
+            self.supportsSystemLaunchAtLoginSync = false
+        } else {
+            self.launchAtLoginManager = LiveLaunchAtLoginManager()
+            self.supportsSystemLaunchAtLoginSync = true
+        }
     }
 
     public convenience init(
         settingsStore: any SettingsStoring = JSONSettingsStore(),
         indexEngine: any FileIndexManaging,
         onConfigChanged: ((SearchConfig) -> Void)? = nil,
-        launchAtLoginHandler: ((Bool) throws -> Void)? = nil
+        launchAtLoginHandler: ((Bool) throws -> Void)? = nil,
+        launchAtLoginManager: (any LaunchAtLoginManaging)? = nil
     ) {
         self.init(
             configStore: AppConfigStore(settingsStore: settingsStore),
             indexEngine: indexEngine,
             onConfigChanged: onConfigChanged,
-            launchAtLoginHandler: launchAtLoginHandler
+            launchAtLoginHandler: launchAtLoginHandler,
+            launchAtLoginManager: launchAtLoginManager
         )
     }
 
@@ -324,21 +343,63 @@ public final class SettingsViewModel {
         }
     }
 
+    public func syncLaunchAtLoginStatus() {
+        guard supportsSystemLaunchAtLoginSync, launchAtLoginManager.isRunningFromAppBundle else {
+            return
+        }
+        let status = launchAtLoginManager.status
+        launchAtLoginRequiresApproval = (status == .requiresApproval)
+        let isRegistered = (status == .enabled || status == .requiresApproval)
+        if status == .enabled {
+            showOpenLoginItemsAction = false
+        } else if status == .requiresApproval {
+            showOpenLoginItemsAction = true
+        }
+
+        guard config.launchAtLogin != isRegistered else {
+            return
+        }
+        guard configStore.loadError == nil else {
+            return
+        }
+        if case .success(let updated) = configStore.update({ $0.launchAtLogin = isRegistered }) {
+            onConfigChanged?(updated)
+        }
+    }
+
+    public func openLoginItemsSettings() {
+        launchAtLoginManager.openSystemSettings()
+    }
+
     public func setLaunchAtLogin(_ enabled: Bool) {
         guard config.launchAtLogin != enabled else { return }
         do {
-            try launchAtLoginHandler(enabled)
+            try launchAtLoginManager.setEnabled(enabled)
         } catch {
+            let currentStatus = launchAtLoginManager.status
+            launchAtLoginRequiresApproval = (currentStatus == .requiresApproval)
+            if let loginError = error as? LaunchAtLoginError,
+               case .approvalOrPermissionDenied = loginError {
+                showOpenLoginItemsAction = true
+            } else {
+                showOpenLoginItemsAction = launchAtLoginRequiresApproval
+            }
             lastErrorMessage = "设置登录启动失败：\(error.localizedDescription)"
             return
         }
 
         switch configStore.update({ $0.launchAtLogin = enabled }) {
         case .success(let updated):
+            let currentStatus = launchAtLoginManager.status
+            launchAtLoginRequiresApproval = (currentStatus == .requiresApproval)
+            showOpenLoginItemsAction = launchAtLoginRequiresApproval
             lastErrorMessage = nil
             onConfigChanged?(updated)
         case .failure(let error):
-            try? launchAtLoginHandler(!enabled)
+            try? launchAtLoginManager.setEnabled(!enabled)
+            let currentStatus = launchAtLoginManager.status
+            launchAtLoginRequiresApproval = (currentStatus == .requiresApproval)
+            showOpenLoginItemsAction = launchAtLoginRequiresApproval
             lastErrorMessage = "保存配置失败：\(error.localizedDescription)"
         }
     }

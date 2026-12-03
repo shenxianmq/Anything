@@ -47,6 +47,7 @@ final class AnythingAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             configStore: configStore,
             indexEngine: indexEngine
         )
+        settingsViewModel.syncLaunchAtLoginStatus()
         if let startupHotKeyError = panelController.hotKeyRegistrationError {
             settingsViewModel.lastErrorMessage = startupHotKeyError.localizedDescription
         }
@@ -310,6 +311,7 @@ final class AnythingAppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
         }
 
         NSApp.activate(ignoringOtherApps: true)
+        settingsViewModel.syncLaunchAtLoginStatus()
         settingsWindow?.makeKeyAndOrderFront(nil)
         Task { @MainActor [weak self] in
             await self?.settingsViewModel.refreshEntryCount()
